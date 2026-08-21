@@ -1032,6 +1032,58 @@ export function runCoordinatorContract(name: string, makeFixture: () => Promise<
       }
     })
 
+    it('delete rejects a live session instead of deleting under it', async () => {
+      const fix = await makeFixture()
+      const { ctx, fiber } = await freshCtx(fix)
+      try {
+        const session = ctx.sessions.create(SessionId('live-delete'), { meta: { cwd: WORK } })
+        send(session, oneTurnLog())
+        await ctx.sessions.flush(session)
+        await expect(ctx.sessionPersistence.delete(SessionId('live-delete')))
+          .rejects.toThrow('cannot delete session "live-delete" while it is live')
+        // The live session survives untouched.
+        expect((await ctx.sessionPersistence.load(SessionId('live-delete'))).events).toHaveLength(6)
+      } finally {
+        await fiber.dispose()
+        await fix.cleanup()
+      }
+    })
+
+    it('delete removes a persisted session, emits session-persistence/deleted, and frees the id', async () => {
+      const fix = await makeFixture()
+      const { ctx, fiber } = await freshCtx(fix)
+      try {
+        const deleted: SessionId[] = []
+        ctx.on('session-persistence/deleted', (id) => { deleted.push(id) })
+
+        let live!: Session
+        const sessionFiber = await ctx.plugin(Object.assign((inner: Context) => {
+          live = inner.sessions.create(SessionId('delete-persisted'), { meta: { cwd: WORK } })
+        }, { inject: ['sessions'] }))
+        send(live, oneTurnLog())
+        await ctx.sessions.flush(live)
+        await sessionFiber.dispose() // dispose the owning fiber → session retired + drained
+
+        await ctx.sessionPersistence.delete(SessionId('delete-persisted'))
+        expect(deleted).toContain(SessionId('delete-persisted'))
+        await expect(ctx.sessionPersistence.load(SessionId('delete-persisted'))).rejects.toThrow('not found')
+        expect((await ctx.sessionPersistence.list()).map(m => m.id))
+          .not.toContain(SessionId('delete-persisted'))
+
+        // The id is reusable by a fresh live session on the same backend.
+        let reuse!: Session
+        await ctx.plugin(Object.assign((inner: Context) => {
+          reuse = inner.sessions.create(SessionId('delete-persisted'), { meta: { cwd: WORK } })
+        }, { inject: ['sessions'] }))
+        send(reuse, oneTurnLog())
+        await expect(ctx.sessions.flush(reuse)).resolves.toBe(true)
+        expect((await ctx.sessionPersistence.load(SessionId('delete-persisted'))).events).toHaveLength(6)
+      } finally {
+        await fiber.dispose()
+        await fix.cleanup()
+      }
+    })
+
     it('session disposal drains buffered events before retiring ownership', async () => {
       const fix = await makeFixture()
       const { ctx, fiber } = await freshCtx(fix)

@@ -101,6 +101,10 @@ class MemoryPersistence extends SessionPersistence implements PersistenceBackend
     return this.coordinator.append(id, events)
   }
 
+  delete(id: SessionId): Promise<void> {
+    return this.coordinator.delete(id)
+  }
+
   override prepare(id: SessionId, signal?: AbortSignal): ReturnType<PersistenceCoordinator['prepare']> {
     return this.coordinator.prepare(id, signal)
   }
@@ -134,6 +138,10 @@ class MemoryPersistence extends SessionPersistence implements PersistenceBackend
   async readStoredRevision(id: SessionId): Promise<SessionPersistenceRevision | undefined> {
     const entry = this.store.get(id)
     return entry === undefined ? undefined : memoryRevision(entry)
+  }
+
+  async deleteStored(id: SessionId): Promise<void> {
+    this.store.delete(id)
   }
 
   async appendBatch(m: SessionHeader, events: readonly SessionEvent[], _isMaterialized: boolean): Promise<void> {
@@ -184,7 +192,9 @@ class ControlledBackend implements PersistenceBackend<never> {
   appendAttempts = 0
   loadAttempts = 0
   repairAttempts = 0
+  deleteAttempts = 0
   beforeAppend?: (attempt: number) => Promise<void>
+  beforeDelete?: (attempt: number) => Promise<void>
   beforeLoadStored?: (attempt: number, signal?: AbortSignal) => Promise<void>
   /** When set, the declared seek hook delegates here so readFrom exercises it; unset throws (tests set it first). */
   seekHook?: (id: SessionId, fromSeq: number, signal?: AbortSignal) => Promise<StoredSuffix | undefined>
@@ -228,6 +238,12 @@ class ControlledBackend implements PersistenceBackend<never> {
     this.repairAttempts += 1
     const entry = this.store.get(m.id)
     if (entry !== undefined) entry.events.push(...structuredClone(closers) as SessionEvent[])
+  }
+
+  async deleteStored(id: SessionId): Promise<void> {
+    this.deleteAttempts += 1
+    await this.beforeDelete?.(this.deleteAttempts)
+    this.store.delete(id)
   }
 
   async list(): Promise<SessionHeader[]> {
@@ -955,6 +971,64 @@ describe('PersistenceCoordinator session preparations', () => {
       expect(backend.appendAttempts).toBe(1)
       expect(backend.store.get(id)?.events).toHaveLength(oneTurnLog().length + 1)
     } finally {
+      await fiber.dispose()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('serializes a delete behind an in-flight append on the per-id chain', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const backend = new ControlledBackend()
+    const id = SessionId('delete-append-race')
+    backend.store.set(id, { meta: meta(id), events: oneTurnLog() })
+    let coordinator!: PersistenceCoordinator<never>
+    const fiber = await ctx.plugin(Object.assign((inner: Context) => {
+      coordinator = new PersistenceCoordinator(inner, backend)
+    }, { inject: ['sessions'] }))
+
+    try {
+      const appendGate = Promise.withResolvers<undefined>()
+      backend.beforeAppend = async () => { await appendGate.promise }
+      const append = coordinator.append(id, [{
+        type: 'turn/start',
+        seq: oneTurnLog().length,
+        time: 7,
+        data: { turn: 2 },
+      }])
+      const deleting = coordinator.delete(id)
+
+      // The delete queues behind the append on the same per-id chain.
+      appendGate.resolve(undefined)
+      await expect(append).resolves.toBeUndefined()
+      await expect(deleting).resolves.toBeUndefined()
+      expect(backend.deleteAttempts).toBe(1)
+      expect(backend.store.get(id)).toBeUndefined()
+    } finally {
+      await fiber.dispose()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('delete rejects while a persisted preparation is reserved', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const backend = new ControlledBackend()
+    const id = SessionId('delete-reserved')
+    backend.store.set(id, { meta: meta(id), events: oneTurnLog() })
+    let coordinator!: PersistenceCoordinator<never>
+    const fiber = await ctx.plugin(Object.assign((inner: Context) => {
+      coordinator = new PersistenceCoordinator(inner, backend)
+    }, { inject: ['sessions'] }))
+
+    const preparation = await coordinator.prepare(id)
+    try {
+      await expect(coordinator.delete(id))
+        .rejects.toThrow('cannot delete session "delete-reserved" while its persisted preparation is reserved')
+      // The session survives the rejected delete.
+      expect(backend.store.get(id)).toBeDefined()
+    } finally {
+      preparation?.[Symbol.dispose]()
       await fiber.dispose()
       await ctx.fiber.dispose()
     }

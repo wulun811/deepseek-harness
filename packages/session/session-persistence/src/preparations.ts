@@ -209,9 +209,22 @@ export class SessionPreparations<Source extends PreparedSource, CommitState> {
    * @param id - session identity to check.
    */
   assertWritable(id: SessionId): void {
+    this.assertNotReserved(id, 'append')
+  }
+
+  /**
+   * Reject destructive deletion while an unpublished Session exclusively
+   * reserves the id.
+   * @param id - session identity to check.
+   */
+  assertDeletable(id: SessionId): void {
+    this.assertNotReserved(id, 'delete')
+  }
+
+  private assertNotReserved(id: SessionId, verb: string): void {
     const phase = this.entries.get(id)?.phase
     if (phase === 'committing' || phase === 'reserved') {
-      throw new Error(`cannot append session "${id}" while its persisted preparation is reserved`)
+      throw new Error(`cannot ${verb} session "${id}" while its persisted preparation is reserved`)
     }
   }
 

@@ -726,6 +726,40 @@ describe('SessionPersistenceSqlite edge behavior', () => {
     await store.close()
   })
 
+  it('removes the session and cascades its events, resolving an absent delete as a no-op', async () => {
+    const path = await freshDbPath('dsh-sqlite-delete-')
+    const store = new SqliteStore({ path, journalMode: 'wal', busyTimeoutMs: DEFAULT_BUSY_TIMEOUT_MS })
+    const header = meta('delete-rows')
+    await store.appendBatch(header, chunkLog(3), false)
+    expect(await store.readStoredRevision(header.id)).toBeDefined()
+
+    await store.deleteStored(header.id)
+
+    expect(await store.readStoredRevision(header.id)).toBeUndefined()
+    expect(await store.loadStored(header.id)).toBeUndefined()
+    // A physically absent session resolves as a no-op (idempotent resumption).
+    await store.deleteStored(header.id)
+    await store.close()
+  })
+
+  it('rolls back a delete when schema ownership changed before the mutation', async () => {
+    const path = await freshDbPath('dsh-sqlite-delete-rollback-')
+    const store = new SqliteStore({ path, journalMode: 'wal', busyTimeoutMs: DEFAULT_BUSY_TIMEOUT_MS })
+    const header = meta('delete-rollback')
+    await store.appendBatch(header, [chunk(0)], false)
+
+    // A separate connection rewrites the user version, so the delete's
+    // mutation-time schema check fails and the transaction rolls back.
+    const foreign = new DatabaseSync(path)
+    foreign.exec(testSql('set-user-version-16'))
+    foreign.close()
+
+    await expect(store.deleteStored(header.id)).rejects.toThrow(/schema changed before mutation/)
+    // The rollback leaves the session intact.
+    expect(await store.readStoredRevision(header.id)).toBeDefined()
+    await store.close()
+  })
+
   it('rejects omitted torn markers and stale closer positions', async () => {
     const path = await freshDbPath('dsh-sqlite-repair-validation-')
     const store = new SqliteStore({ path, journalMode: 'wal', busyTimeoutMs: DEFAULT_BUSY_TIMEOUT_MS })

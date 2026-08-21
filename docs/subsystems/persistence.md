@@ -296,6 +296,18 @@ abstract create(meta: SessionHeader): Promise<void>
 abstract append(id: SessionId, events: readonly SessionEvent[]): Promise<void>
 
 /**
+ * Permanently delete one session's stored log, queued on the per-id write
+ * chain (serialized with in-flight appends). Unknown ids reject; a
+ * created-but-never-appended intent is cancelled and resolves. After
+ * deletion the id behaves as unknown for every subsequent operation, and a
+ * later {@link create} may reuse it. A session bound to a live Session or
+ * to a reserved preparation rejects instead. On success emits
+ * `session-persistence/deleted`.
+ * @param id - the persisted session to delete.
+ */
+abstract delete(id: SessionId): Promise<void>
+
+/**
  * Prepare the exact unpublished Session used by resume. Implementations may
  * reuse object graphs retained by an earlier {@link inspect} after confirming
  * their durable revision is still current; disposal releases an unpublished
@@ -381,5 +393,31 @@ abstract listSnapshots(signal?: AbortSignal): Promise<SessionPersistenceSnapshot
 
 Types: [SessionEvent](session.md) · [SessionId](core.md)
 
-Source: [`packages/session/session-persistence/src/index.ts:84`](../../packages/session/session-persistence/src/index.ts)
+Source: [`packages/session/session-persistence/src/index.ts:96`](../../packages/session/session-persistence/src/index.ts)
+
+<a id="session-persistence-events"></a>
+
+### `session-persistence/*` events
+
+<a id="session-persistencedeleted--emit"></a>
+
+#### `session-persistence/deleted` — emit
+
+A stored session was permanently deleted from persistence. The id behaves as unknown for every subsequent operation, and a later create may reuse it. Listeners that keep derived state for a session can drop it on this event; the persistence layer does not reach into them.
+
+```ts cordis-catalog
+/**
+ * A stored session was permanently deleted from persistence. The id
+ * behaves as unknown for every subsequent operation, and a later create
+ * may reuse it. Listeners that keep derived state for a session can drop
+ * it on this event; the persistence layer does not reach into them.
+ * @param id - the deleted session identity.
+ * @mode emit
+ */
+'session-persistence/deleted'(id: SessionId): void
+```
+
+Types: [SessionId](core.md)
+
+Source: [`packages/session/session-persistence/src/index.ts:74`](../../packages/session/session-persistence/src/index.ts)
 <!-- END GENERATED cordis-surface -->

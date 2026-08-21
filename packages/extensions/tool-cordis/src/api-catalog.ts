@@ -1137,6 +1137,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'id', description: 'the session the batch belongs to.' }, { name: 'events', description: 'the contiguous batch to persist, in seq order.' }],
       },
       {
+        signature: 'abstract delete(id: SessionId): Promise<void>',
+        description: 'Permanently delete one session\'s stored log, queued on the per-id write chain (serialized with in-flight appends). Unknown ids reject; a created-but-never-appended intent is cancelled and resolves. After deletion the id behaves as unknown for every subsequent operation, and a later create may reuse it. A session bound to a live Session or to a reserved preparation rejects instead. On success emits `session-persistence/deleted`.',
+        parameters: [{ name: 'id', description: 'the persisted session to delete.' }],
+      },
+      {
         signature: 'async prepare(id: SessionId, signal?: AbortSignal): Promise<SessionPreparation>',
         description: 'Prepare the exact unpublished Session used by resume. Implementations may reuse object graphs retained by an earlier inspect after confirming their durable revision is still current; disposal releases an unpublished reservation. Revision retries require the durable log to remain unchanged for one read/check round trip; continuous external writers may delay completion.',
         parameters: [{ name: 'id', description: 'persisted session to prepare.' }, { name: 'signal', description: 'optional cancellation for preparation work.' }],
@@ -2507,6 +2512,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'Waterfall around every streaming model call (retry, replay, routing).',
     description: 'Waterfall around every streaming model call (retry, replay, routing). Bound to the LlmRuntime; call `next()` to reach the resolved adapter\'s stream, or yield your own chunks to short-circuit.',
     parameters: [{ name: 'options', description: 'the full request. A LOOP-built request carries the process-local {@link markAgentLoopRequest} identity and arrives deep-frozen (mutation throws): its content is a pure function of the session log (the reconstructability Agent Note), so listeners read it, never rewrite it. Hand-built calls do not carry that marker; their messages already obey the immutable creation contract.' }],
+  },
+  {
+    name: 'session-persistence/deleted',
+    mode: 'emit',
+    signature: '\'session-persistence/deleted\'(id: SessionId): void',
+    summary: 'A stored session was permanently deleted from persistence.',
+    description: 'A stored session was permanently deleted from persistence. The id behaves as unknown for every subsequent operation, and a later create may reuse it. Listeners that keep derived state for a session can drop it on this event; the persistence layer does not reach into them.',
+    parameters: [{ name: 'id', description: 'the deleted session identity.' }],
   },
   {
     name: 'session-telemetry/record',

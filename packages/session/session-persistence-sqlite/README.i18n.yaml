@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/session/session-persistence-sqlite/README.md
-README.md: ba005d79771bcbc2c0c1632da77d694aa3a18c07
-README.zh.md: 96a396d237a8abf263c50c46c8c7b23054d6e7aa
+README.md: d745bf4d6e8e43f40d0fcca411a0558c755189cc
+README.zh.md: 7800224855762590760ee3cc6351e0257a1ed566

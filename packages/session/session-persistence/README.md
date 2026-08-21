@@ -80,6 +80,6 @@ Persistence does not mutate live request prefixes. A resumed loop can reuse prov
 
 ## Known Limitations and Deferred Work
 
-- **No deletion or retention API** — pruning stored sessions is out-of-band backend maintenance.
+- **Single-session deletion only, no retention/GC** — `delete(id)` permanently removes one session's stored log and cancels an un-materialized create intent; there is no recursive subtree deletion (by `parentSessionId`), no automatic retention policy, and no running-check coupling (callers cancel a live session before deleting it). Deletion is refused only while the id is live or its preparation is reserved; a prepared-but-unpublished view does not block it, and publishing such a view after deletion creates a fresh session on the reused id.
 - **`list()` is unpaginated and unfiltered** — it returns every stored session's header; fine for local stores, unindexed at scale.
 - **Repair-time synthetic closers are the only crash story** — a backend must synthesize `tool/result`/`step/end`/`turn/end` closers on load; there is no partial-turn resume that continues an interrupted turn instead of closing it.

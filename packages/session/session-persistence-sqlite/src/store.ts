@@ -238,6 +238,31 @@ export class SqliteStore implements PersistenceBackend<number> {
     }
   }
 
+  /**
+   * Permanently remove one stored session's rows in one transaction. The
+   * `events` rows cascade through the foreign key, so a single session delete
+   * clears the whole artifact. An already-absent session resolves as a no-op
+   * (idempotent resumption): the coordinator validates existence and
+   * create-intent before this hook runs.
+   * @param id - the stored session to remove.
+   */
+  async deleteStored(id: SessionId): Promise<void> {
+    await this.open()
+    this.db.exec(sql('begin-immediate'))
+    try {
+      validateSchemaForMutation(this.databaseConstructor, this.db, this.databasePath)
+      const row = this.rowFor(id)
+      if (row === undefined) {
+        this.db.exec(sql('commit'))
+        return
+      }
+      this.db.prepare(sql('delete-session')).run(id)
+      this.db.exec(sql('commit'))
+    } catch (error: unknown) {
+      this.rollback(error, 'delete')
+    }
+  }
+
   async list(signal?: AbortSignal): Promise<SessionHeader[]> {
     await this.observe(signal)
     const rows = this.sessionRows()

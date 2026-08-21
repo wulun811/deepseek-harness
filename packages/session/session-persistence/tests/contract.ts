@@ -428,5 +428,60 @@ export function runPersistenceContract(name: string, make: () => Promise<Contrac
         await dispose()
       }
     })
+
+    it('delete removes a materialized session: load rejects, list and snapshots exclude it', async () => {
+      const { persistence, dispose } = await make()
+      try {
+        const m = meta('delete-me')
+        await persistence.create(m)
+        await persistence.append(m.id, oneTurnLog())
+        expect((await persistence.list()).map(x => x.id)).toContain(m.id)
+
+        await persistence.delete(m.id)
+
+        await expect(persistence.load(m.id)).rejects.toThrow('not found')
+        expect((await persistence.list()).map(x => x.id)).not.toContain(m.id)
+        expect((await persistence.listSnapshots()).map(snapshot => snapshot.header.id))
+          .not.toContain(m.id)
+        // After deletion the id is unknown, so a repeated delete rejects too.
+        await expect(persistence.delete(m.id)).rejects.toThrow('not found')
+      } finally {
+        await dispose()
+      }
+    })
+
+    it('delete cancels a created-but-never-appended intent and frees the id for reuse', async () => {
+      const { persistence, dispose } = await make()
+      try {
+        const m = meta('delete-intent')
+        await persistence.create(m)
+        // No append — the intent is un-materialized; delete cancels it and resolves.
+        await persistence.delete(m.id)
+
+        // The id is now unknown: create may reuse it, and the fresh log round-trips.
+        await persistence.create(m)
+        await persistence.append(m.id, oneTurnLog())
+        expect((await persistence.load(m.id)).events).toEqual(oneTurnLog())
+      } finally {
+        await dispose()
+      }
+    })
+
+    it('delete rejects an unknown id and makes a deleted id behave as unknown', async () => {
+      const { persistence, dispose } = await make()
+      try {
+        await expect(persistence.delete(SessionId('never-existed'))).rejects.toThrow('not found')
+
+        const m = meta('delete-read-from')
+        await persistence.create(m)
+        await persistence.append(m.id, oneTurnLog())
+        await persistence.delete(m.id)
+
+        await expect(persistence.readFrom(m.id, 0)).rejects.toThrow('not found')
+        await expect(persistence.inspect(m.id)).rejects.toThrow('not found')
+      } finally {
+        await dispose()
+      }
+    })
   })
 }

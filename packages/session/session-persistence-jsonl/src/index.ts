@@ -181,6 +181,10 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     return this.coordinator.append(id, events)
   }
 
+  delete(id: SessionId): Promise<void> {
+    return this.coordinator.delete(id)
+  }
+
   override prepare(id: SessionId, signal?: AbortSignal): Promise<SessionPreparation> {
     return this.coordinator.prepare(id, signal)
   }
@@ -642,6 +646,25 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     }
   }
   /* v8 ignore stop */
+
+  /**
+   * Permanently unlink one stored session's artifact. An already-absent file
+   * resolves as a no-op (idempotent resumption): the coordinator validates
+   * existence and create-intent before this hook runs, so an absent file here
+   * means an external concurrent removal. The session and project directories
+   * are left in place (the listing and find paths skip artifact-less
+   * directories), so deletion does not race a concurrent traversal.
+   * @param id - the stored session to remove.
+   */
+  async deleteStored(id: SessionId): Promise<void> {
+    const path = await this.findLog(id)
+    /* v8 ignore next -- the coordinator confirms existence first; an absent file here is an external-removal race. */
+    if (path === undefined) return
+    await rm(path, { force: true })
+    /* v8 ignore start -- Windows needs no directory fsync for unlink (write-through namespace); POSIX coverage exercises the sync. */
+    if (process.platform !== 'win32') await this.syncDirPosix(dirname(path))
+    /* v8 ignore stop */
+  }
 
   /**
    * Append and fsync event lines. On a partial write or sync failure, restore the

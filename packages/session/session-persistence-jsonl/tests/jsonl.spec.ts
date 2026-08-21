@@ -287,6 +287,20 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     expect((await ctx.sessionPersistence.list()).map(h => h.id)).toContain(m.id)
   })
 
+  it('delete unlinks the artifact file so load and list no longer name it', async () => {
+    const m = meta('delete-file', '/work')
+    await ctx.sessionPersistence.create(m)
+    await ctx.sessionPersistence.append(m.id, oneTurnLog())
+    const path = rawLogPath(root, '/work', m.id)
+    await expect(stat(path)).resolves.toBeDefined()
+
+    await ctx.sessionPersistence.delete(m.id)
+
+    await expect(stat(path)).rejects.toThrow()
+    await expect(ctx.sessionPersistence.load(m.id)).rejects.toThrow('not found')
+    expect((await ctx.sessionPersistence.list()).map(h => h.id)).not.toContain(m.id)
+  })
+
   it('readRaw returns the stored artifact text verbatim with its original filename', async () => {
     const m = meta('raw-read', '/work')
     await ctx.sessionPersistence.create(m)
