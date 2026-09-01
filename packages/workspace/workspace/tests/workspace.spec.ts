@@ -943,3 +943,87 @@ describe('registry-global session archive', () => {
     expect(upgraded.registry.archivedSessionIds).toEqual([])
   })
 })
+
+describe('session-persistence/deleted eviction', () => {
+  it('evicts a deleted session from membership, its durable row, and the archive set', async () => {
+    const dir = await makeDir('evict-home')
+    const id = WorkspaceId('00000000-0000-4000-8000-00000000000b')
+    const pool = storedPool(
+      [[id, record(dir, ['doomed', 'kept'])]],
+      { initialized: true, workspaceIds: [id], archivedSessionIds: [SessionId('doomed')] },
+    )
+    const result = await harness({
+      pool,
+      sessions: [header('doomed', dir, 100), header('kept', dir, 200)],
+    })
+    const workspace = result.registry.list()[0]!
+    expect(workspace.sessionIds).toEqual(['doomed', 'kept'])
+
+    result.ctx.emit('session-persistence/deleted', SessionId('doomed'))
+    // Barrier: the same-path create resolves only after the eviction slot.
+    await result.registry.create(dir)
+
+    expect(workspace.sessionIds).toEqual(['kept'])
+    expect(storedRecord(pool, id).sessionIds).toEqual(['kept'])
+    expect(result.registry.archivedSessionIds).toEqual([])
+    expect(storedState(pool).archivedSessionIds).toEqual([])
+  })
+
+  it('refuses to re-attach or archive a session whose stored log was deleted', async () => {
+    const dir = await makeDir('evict-refuse')
+    const result = await harness({ sessions: [header('doomed', dir, 100)] })
+    const workspace = await result.registry.create(dir)
+    await workspace.attachSession(SessionId('doomed'))
+    expect(workspace.sessionIds).toEqual(['doomed'])
+
+    result.setSessions([])
+    result.ctx.emit('session-persistence/deleted', SessionId('doomed'))
+    await result.registry.create(dir) // barrier
+
+    expect(workspace.sessionIds).toEqual([])
+    await expect(workspace.attachSession(SessionId('doomed')))
+      .rejects.toThrow(/session persistence holds no such session/)
+    await expect(result.registry.archiveSession(SessionId('doomed')))
+      .rejects.toThrow(/cannot archive session 'doomed'/)
+  })
+
+  it('writes nothing when the deleted id was never accounted', async () => {
+    const dir = await makeDir('evict-noop')
+    const result = await harness({ sessions: [header('other', dir, 100)] })
+    const before = result.changes.length
+
+    result.ctx.emit('session-persistence/deleted', SessionId('never-accounted'))
+    await result.registry.create(dir) // barrier
+
+    expect(result.changes.length).toBe(before)
+  })
+
+  it('logs and survives when the eviction write fails (fail-soft)', async () => {
+    const dir = await makeDir('evict-fail')
+    const id = WorkspaceId('00000000-0000-4000-8000-00000000000c')
+    const pool = storedPool(
+      [[id, record(dir, ['doomed', 'kept'])]],
+      { initialized: true, workspaceIds: [id], archivedSessionIds: [SessionId('doomed')] },
+    )
+    const result = await harness({
+      pool,
+      sessions: [header('doomed', dir, 100), header('kept', dir, 200)],
+    })
+    const warn = vi.spyOn(result.ctx.logger, 'warn').mockImplementation(() => {})
+    const global = (result.registry as unknown as {
+      global: { set: (state: WorkspaceDomainState) => Promise<void> }
+    }).global
+    // The eviction's first durable step is pruning the archive set; fail that
+    // write so the listener must contain the fault instead of throwing.
+    let armed = true
+    const realSet = global.set.bind(global)
+    global.set = state => (armed ? ((armed = false), Promise.reject(new Error('medium gone'))) : realSet(state))
+
+    expect(() => result.ctx.emit('session-persistence/deleted', SessionId('doomed'))).not.toThrow()
+    await result.registry.create(dir) // barrier: resolves only after the eviction slot settled
+
+    await vi.waitFor(() => {
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("eviction of deleted session 'doomed' failed"))
+    }, { timeout: 5_000 })
+  })
+})

@@ -129,6 +129,15 @@ class TestPersistence extends SessionPersistence {
   create(_meta: SessionHeader): Promise<void> { return Promise.resolve() }
   append(_id: SessionId, _events: readonly SessionEvent[]): Promise<void> { return Promise.resolve() }
 
+  delete(id: SessionId): Promise<void> {
+    const hadDurable = this.durable.delete(id)
+    const hadLogical = this.logical.delete(id)
+    if (!hadDurable && !hadLogical) {
+      return Promise.reject(new Error(`test persistence: session '${id}' not found`))
+    }
+    return Promise.resolve()
+  }
+
   load(id: SessionId): Promise<SessionInspection> {
     return this.readFrom(id, SessionLogOffset(0))
   }

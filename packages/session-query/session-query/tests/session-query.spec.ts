@@ -89,6 +89,11 @@ class TestPersistence extends SessionPersistence {
     return Promise.resolve()
   }
 
+  delete(id: SessionIdType): Promise<void> {
+    if (!TestPersistence.entries.delete(id)) return Promise.reject(new Error('missing test session'))
+    return Promise.resolve()
+  }
+
   load(id: SessionIdType): Promise<SessionInspection> {
     return this.inspect(id)
   }

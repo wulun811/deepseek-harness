@@ -220,6 +220,16 @@ export interface PersistenceBackend<TornMarker = unknown> {
   ): Promise<void>
 
   /**
+   * Permanently remove one stored session's durable artifact. An already-absent
+   * artifact resolves as a no-op (idempotent resumption): the coordinator
+   * validates existence and create-intent before this hook runs, so an absent
+   * artifact here means an external concurrent removal. The backend emits
+   * nothing.
+   * @param id - the stored session to remove.
+   */
+  deleteStored(id: SessionId): Promise<void>
+
+  /**
    * List all stored (materialized) sessions' metadata.
    * @param signal - optional cancellation for backend listing work.
    */
@@ -798,6 +808,42 @@ export class PersistenceCoordinator<TornMarker = unknown> {
     state.materialized = true
     state.cursor = nextCursor
     this.preparations.invalidate(id)
+  }
+
+  /**
+   * Permanently delete one session's stored log, or cancel an un-materialized
+   * create intent. Unknown ids reject. After deletion the id behaves as
+   * unknown for every subsequent operation: load/readFrom/list no longer name
+   * it, and create may reuse it. Serialized on the per-id chain with in-flight
+   * appends and retired-session drains; a session bound to a live Session or
+   * to a reserved preparation rejects instead. On success emits
+   * `session-persistence/deleted`.
+   * @param id - the persisted session to delete.
+   */
+  async delete(id: SessionId): Promise<void> {
+    await this.waitForRetirement(id)
+    return this.serialize(id, () => this.deleteCore(id))
+  }
+
+  private async deleteCore(id: SessionId): Promise<void> {
+    // A live session is authoritative for its own durability: deleting under
+    // it would strand the live append path. Re-checked here (inside the
+    // serialized op) because live ownership can only be claimed through this
+    // same chain — a session that became live since the caller checked has
+    // already run its onCreated slot ahead of us.
+    const state = this.states.get(id)
+    if (state?.owner !== undefined || this.ctx.sessions.get(id) !== undefined) {
+      throw new Error(`cannot delete session "${id}" while it is live`)
+    }
+    this.preparations.assertDeletable(id)
+    const stored = await this.backend.readStoredRevision(id)
+    if (state === undefined && stored === undefined) {
+      throw new SessionPersistenceNotFoundError(id)
+    }
+    if (stored !== undefined) await this.backend.deleteStored(id)
+    this.states.delete(id)
+    this.preparations.invalidate(id)
+    this.ctx.emit('session-persistence/deleted', id)
   }
 
   /**

@@ -20,6 +20,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import { SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-persistence'
 import type {
   Session,
   SessionEvent,
@@ -297,6 +298,14 @@ export class SessionProjectionCache extends Service {
       this.dirty.delete(session)
     })
 
+    // A deleted stored session has no log to checkpoint or replay: drop its
+    // row fail-soft (a lost row only costs a cold fold after an unrelated
+    // reuse of the id). Queued on the domain write chain, so it lands after
+    // the detach checkpoint of the same lifecycle.
+    this.ctx.on('session-persistence/deleted', (id: SessionId) => {
+      void this.forget(id)
+    })
+
     // With the plugin (their sessions outlive the cache): clear pending
     // timers and stop accepting new work. The domain-close effect registered
     // in init runs after this disposer and drains already-queued writes, so
@@ -331,6 +340,15 @@ export class SessionProjectionCache extends Service {
     if (state.timer !== undefined) {
       clearTimeout(state.timer)
       state.timer = undefined
+    }
+  }
+
+  /** Remove one session's stored row after its durable log was deleted. Fail-soft like every other write path. */
+  private async forget(id: SessionId): Promise<void> {
+    try {
+      await this.requireTable().delete(id)
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`session projection cache: forget for "${id}" failed (stale row is discarded by the identity check on the next read): ${String(error)}`)
     }
   }
 

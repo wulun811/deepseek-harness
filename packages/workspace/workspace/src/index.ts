@@ -123,6 +123,18 @@ export class WorkspaceRegistry extends Service {
     this.global = domain.global
     this.state = domain.global.get()
 
+    // A deleted stored session must leave no registry trace: drop it from the
+    // header/path indices, prune it from every workspace row, and evict it
+    // from the durable archive set before any later listing could resurface
+    // it. Queued on the operation chain like every other registry mutation.
+    this.ctx.on('session-persistence/deleted', (id: SessionId) => {
+      void this.enqueueOperation(() => this.evictDeletedSession(id)).catch((error: unknown) => {
+        this.ctx.logger.warn(
+          `workspace registry: eviction of deleted session '${id}' failed (ghost rows are filtered from listings by the header index): ${String(error)}`,
+        )
+      })
+    })
+
     await this.recoverPendingMutation()
     this.validateStoredState(this.state)
     if (!this.state.initialized) {
@@ -612,22 +624,47 @@ export class WorkspaceRegistry extends Service {
     }
   }
 
-  private async readSessionHeader(id: SessionId): Promise<SessionHeader> {
-    const live = this.ctx.get('sessions')?.get(id)
-    if (live !== undefined) {
-      this.headers.set(id, live.header)
-      return live.header
+  /** Remove every registry trace of a session whose stored log was deleted. Runs on the operation chain. */
+  private async evictDeletedSession(id: SessionId): Promise<void> {
+    this.headers.delete(id)
+    this.sessionPaths.delete(id)
+    this.invalidSessionPaths.delete(id)
+    const state = this.requireState()
+    if (state.archivedSessionIds.includes(id)) {
+      await this.setState({
+        ...state,
+        archivedSessionIds: state.archivedSessionIds.filter(archived => archived !== id),
+      })
     }
-    const cached = this.headers.get(id)
-    if (cached !== undefined) return cached
+    // detachSession is idempotent: entities that never accounted the id write
+    // nothing (the mutate sentinel aborts the no-change slot).
+    for (const entity of this.entities.values()) await entity.detachSession(id)
+  }
 
-    const headers = await this.ctx.sessionPersistence.list()
-    await this.indexHeaders(headers)
-    const header = this.headers.get(id)
-    if (header === undefined) {
-      throw new Error(`cannot validate session '${id}': session persistence holds no such session`)
-    }
-    return header
+  private async readSessionHeader(id: SessionId): Promise<SessionHeader> {
+    // The listing pull and its refills must not interleave with an eviction
+    // of the same id: an old snapshot queued past a delete would otherwise
+    // re-index the deleted session and re-attach it through the caller.
+    // Read-only callers never hold the chain themselves (the entity
+    // attachSession host call is the only external entry); invoking this from
+    // inside another queued operation would self-deadlock.
+    return this.enqueueOperation(async () => {
+      const live = this.ctx.get('sessions')?.get(id)
+      if (live !== undefined) {
+        this.headers.set(id, live.header)
+        return live.header
+      }
+      const cached = this.headers.get(id)
+      if (cached !== undefined) return cached
+
+      const headers = await this.ctx.sessionPersistence.list()
+      await this.indexHeaders(headers)
+      const header = this.headers.get(id)
+      if (header === undefined) {
+        throw new Error(`cannot validate session '${id}': session persistence holds no such session`)
+      }
+      return header
+    })
   }
 
   private requireTable(): KvTable<WorkspaceId, WorkspaceRecord> {

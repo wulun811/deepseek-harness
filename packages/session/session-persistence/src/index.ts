@@ -99,6 +99,18 @@ declare module '@deepseek-ai/cordis' {
   interface Context {
     sessionPersistence: SessionPersistence
   }
+
+  interface Events {
+    /**
+     * A stored session was permanently deleted from persistence. The id
+     * behaves as unknown for every subsequent operation, and a later create
+     * may reuse it. Listeners that keep derived state for a session can drop
+     * it on this event; the persistence layer does not reach into them.
+     * @param id - the deleted session identity.
+     * @mode emit
+     */
+    'session-persistence/deleted'(id: SessionId): void
+  }
 }
 
 /**
@@ -193,6 +205,18 @@ export abstract class SessionPersistence extends Service {
    * @param events - the contiguous batch to persist, in seq order.
    */
   abstract append(id: SessionId, events: readonly SessionEvent[]): Promise<void>
+
+  /**
+   * Permanently delete one session's stored log, queued on the per-id write
+   * chain (serialized with in-flight appends). Unknown ids reject; a
+   * created-but-never-appended intent is cancelled and resolves. After
+   * deletion the id behaves as unknown for every subsequent operation, and a
+   * later {@link create} may reuse it. A session bound to a live Session or
+   * to a reserved preparation rejects instead. On success emits
+   * `session-persistence/deleted`.
+   * @param id - the persisted session to delete.
+   */
+  abstract delete(id: SessionId): Promise<void>
 
   /**
    * Prepare the exact unpublished Session used by resume. Implementations may

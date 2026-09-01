@@ -203,6 +203,69 @@ describe('SessionProjectionCache write policy', () => {
     }, { timeout: 5_000 })
   })
 
+  it('drops the stored row when persistence reports the session deleted', async () => {
+    const { ctx, root } = await harness()
+    const session = ctx.sessions.create(SessionId('deleted-row'))
+    mark(session, ['gone'])
+    endTurn(session)
+    await vi.waitFor(async () => {
+      expect(await storedRecord(root, session.id)).toBeDefined()
+    }, { timeout: 5_000 })
+    expect(ctx.sessionProjectionCache.cachedSnapshot(
+      headerOf(session.id, session.header.createdAt),
+      SessionLogOffset(0),
+    )).toBeDefined()
+
+    ctx.emit('session-persistence/deleted', session.id)
+
+    await vi.waitFor(async () => {
+      expect(await storedRecord(root, session.id)).toBeUndefined()
+    }, { timeout: 5_000 })
+    expect(ctx.sessionProjectionCache.cachedSnapshot(
+      headerOf(session.id, session.header.createdAt),
+      SessionLogOffset(0),
+    )).toBeUndefined()
+  })
+
+  it('keeps serving other sessions when a delete event names an unrecorded id', async () => {
+    const { ctx, root } = await harness()
+    const kept = ctx.sessions.create(SessionId('kept-row'))
+    mark(kept, ['stay'])
+    endTurn(kept)
+    await vi.waitFor(async () => {
+      expect(await storedRecord(root, kept.id)).toBeDefined()
+    }, { timeout: 5_000 })
+
+    // Deleting an id the cache never saw is a no-op, not a failure.
+    ctx.emit('session-persistence/deleted', SessionId('never-recorded'))
+    await ctx.sessions.flush(kept)
+
+    expect(await storedRecord(root, kept.id)).toBeDefined()
+    expect((await storedRows(root, SessionId('never-recorded'))) === undefined).toBe(true)
+  })
+
+  it('logs and survives when removing the row of a deleted session fails (fail-soft)', async () => {
+    const { ctx, root } = await harness()
+    const session = ctx.sessions.create(SessionId('forget-fail'))
+    mark(session, ['gone'])
+    endTurn(session)
+    await vi.waitFor(async () => {
+      expect(await storedRecord(root, session.id)).toBeDefined()
+    }, { timeout: 5_000 })
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
+    vi.spyOn(
+      (ctx.sessionProjectionCache as unknown as { table: { delete: (id: SessionId) => Promise<boolean> } }).table,
+      'delete',
+    ).mockRejectedValueOnce(new Error('medium gone'))
+
+    expect(() => ctx.emit('session-persistence/deleted', session.id)).not.toThrow()
+
+    // The delete is fire-and-forget on the write path: poll for the warn.
+    await vi.waitFor(() => {
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('forget for "forget-fail" failed'))
+    }, { timeout: 5_000 })
+  })
+
   it('flushes when the in-turn event count reaches the configured threshold', async () => {
     const { ctx, root } = await harness({ config: { writeEveryEvents: 3, writeIntervalMs: 60_000 } })
     const session = ctx.sessions.create(SessionId('count'))
